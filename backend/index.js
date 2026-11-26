@@ -7,8 +7,6 @@ import mongoose from 'mongoose';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dns from "dns";
-dns.setServers(["1.1.1.1", "8.8.8.8"]);
 
 import * as fileStore from './file-store.js';
 import * as sheetSync from './google-sheets-sync.js';
@@ -16,7 +14,7 @@ import {
   assertStudentCanIssueInMongo,
   httpStatusFromIssueError,
 } from './issue-limits.js';
-import { connectMongo, ensureMongoConnected, withMongoRetry } from './mongo-connection.js';
+import { connectMongoWithRetry, withMongoRetry } from './mongo-connection.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.join(__dirname, '.env') });
@@ -313,15 +311,19 @@ async function findBookByCatalogOrSerial(bookIdInput) {
 let catalogById;
 let catalogBySerial;
 
-function loadCatalogLookup() {
-  if (catalogBySerial) return;
-  catalogById = new Map();
-  catalogBySerial = new Map();
+function resolveCatalogPath() {
   const candidates = [
     path.join(__dirname, '..', 'src', 'data', 'catalog.json'),
     path.join(__dirname, 'data', 'catalog.json'),
   ];
-  const catalogPath = candidates.find((p) => fs.existsSync(p));
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function loadCatalogLookup() {
+  if (catalogBySerial) return;
+  catalogById = new Map();
+  catalogBySerial = new Map();
+  const catalogPath = resolveCatalogPath();
   if (!catalogPath) return;
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
   for (const b of catalog.books || []) {
@@ -422,8 +424,8 @@ async function seedFromCatalog() {
   if (count > 0) {
     return;
   }
-  const catalogPath = path.join(__dirname, '..', 'src', 'data', 'catalog.json');
-  if (!fs.existsSync(catalogPath)) {
+  const catalogPath = resolveCatalogPath();
+  if (!catalogPath) {
     console.log('No catalog.json to seed');
     return;
   }
@@ -1531,8 +1533,8 @@ app.post('/api/sync-catalog', authTeacher, async (_req, res) => {
         message: 'FILE mode: book list is read from catalog.json on each request. Run npm run import-books first.',
       });
     }
-    const catalogPath = path.join(__dirname, '..', 'src', 'data', 'catalog.json');
-    if (!fs.existsSync(catalogPath)) {
+    const catalogPath = resolveCatalogPath();
+    if (!catalogPath) {
       return res.status(404).json({ error: 'catalog.json not found. Run npm run import-books' });
     }
     const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
@@ -1584,7 +1586,7 @@ async function start() {
     console.log('FILE mode: Excel → ../src/data/catalog.json | issues → server/data/issues.json');
   } else {
     try {
-      await connectMongo(uri);
+      await connectMongoWithRetry(uri);
       USE_FILE_MODE = false;
       FILE_MODE_REASON = '';
       console.log('MongoDB connected');
